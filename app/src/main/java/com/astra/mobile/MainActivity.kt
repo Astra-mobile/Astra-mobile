@@ -83,7 +83,8 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
     var syncing by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf("Memória na nuvem ainda não sincronizada.") }
     var lastSyncAt by remember { mutableStateOf(memory.getLastSyncAt()) }
-    val pendingChanges = notes.toSet() != memory.getSyncedNotes()
+    var syncedNotes by remember { mutableStateOf(memory.getSyncedNotes()) }
+    val pendingChanges = notes.toSet() != syncedNotes
     var backendStatus by remember { mutableStateOf<com.astra.mobile.network.AstraBackendStatus?>(null) }
     var checkingBackend by remember { mutableStateOf(false) }
     var refreshBackend by remember { mutableIntStateOf(0) }
@@ -265,6 +266,7 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                                                         notes = result.notes
                                                         memory.saveNotes(result.notes)
                                                         memory.saveSyncedNotes(result.notes)
+                                                        syncedNotes = result.notes.toSet()
                                                         val now = System.currentTimeMillis()
                                                         memory.saveLastSyncAt(now)
                                                         lastSyncAt = now
