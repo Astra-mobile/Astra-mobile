@@ -1,5 +1,7 @@
 package com.astra.mobile
 
+import com.astra.mobile.network.AstraBackend
+
 import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -61,6 +63,9 @@ private fun AstraApp(memory: AstraMemory) {
     var newNote by remember { mutableStateOf("") }
     var style by remember { mutableStateOf(memory.getStyle()) }
     var learned by remember { mutableIntStateOf(memory.getLearnedCount()) }
+    var backendStatus by remember { mutableStateOf<com.astra.mobile.network.AstraBackendStatus?>(null) }
+    var checkingBackend by remember { mutableStateOf(false) }
+    var refreshBackend by remember { mutableIntStateOf(0) }
 
     fun addLearning(note: String) {
         val updated = (notes + note).distinct().takeLast(100)
@@ -68,6 +73,12 @@ private fun AstraApp(memory: AstraMemory) {
         memory.saveNotes(updated)
         memory.learn()
         learned = memory.getLearnedCount()
+    }
+
+    LaunchedEffect(refreshBackend) {
+        checkingBackend = true
+        backendStatus = AstraBackend.checkHealth()
+        checkingBackend = false
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Violet, background = Night, surface = Panel)) {
@@ -93,7 +104,44 @@ private fun AstraApp(memory: AstraMemory) {
                         Text("Vamos avançar?", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                         Text("Seu espaço de organização e evolução", color = Lilac, fontSize = 13.sp)
                         Spacer(Modifier.height(18.dp))
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
+                        Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("CONEXÃO ASTRA", color = Lilac, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        val statusColor = when {
+                            backendStatus == null || checkingBackend -> Color.LightGray
+                            backendStatus!!.online && backendStatus!!.aiConfigured -> Color(0xFF69D69B)
+                            backendStatus!!.online -> Color(0xFFFFC857)
+                            else -> Color(0xFFFF7373)
+                        }
+                        val statusText = when {
+                            checkingBackend -> "Verificando servidor..."
+                            backendStatus == null -> "Aguardando verificação"
+                            !backendStatus!!.online -> "Servidor offline"
+                            backendStatus!!.aiConfigured -> "Servidor online • IA configurada"
+                            else -> "Servidor online • IA não configurada"
+                        }
+                        Text(statusText, color = statusColor, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            backendStatus?.message ?: "Conectando ao backend do Astra.",
+                            color = Lilac,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { refreshBackend++ },
+                            enabled = !checkingBackend
+                        ) {
+                            Text("Atualizar conexão", color = Lilac)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
                             Column(Modifier.padding(18.dp)) {
                                 Text("✧  NÚCLEO ASTRA", color = Lilac, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                                 Spacer(Modifier.height(8.dp)); Text("Aprendo com as preferências que você escolhe salvar. Você mantém o controle da memória e das atualizações.", color = Color.White, fontSize = 15.sp)
