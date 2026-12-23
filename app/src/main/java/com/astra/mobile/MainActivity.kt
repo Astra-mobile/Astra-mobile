@@ -138,7 +138,7 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                             localHiddenNotes = localHiddenNotes + targetNote
                             memory.saveLocallyHiddenNotes(localHiddenNotes)
                             syncedNotes = syncedNotes - targetNote
-                            memory.saveSyncedNotes(syncedNotes)
+                            memory.saveSyncedNotes(syncedNotes.toList())
                             noteToDelete = null
                             syncMessage = "Anotação removida somente deste dispositivo."
                         }
@@ -164,7 +164,7 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                                             notes = notes.filterNot { it == targetNote }
                                             memory.saveNotes(notes)
                                             syncedNotes = syncedNotes - targetNote
-                                            memory.saveSyncedNotes(syncedNotes)
+                                            memory.saveSyncedNotes(syncedNotes.toList())
                                             localHiddenNotes = localHiddenNotes - targetNote
                                             memory.saveLocallyHiddenNotes(localHiddenNotes)
                                             noteToDelete = null
