@@ -43,6 +43,10 @@ private class AstraMemory(context: Context) {
     fun saveTasks(tasks: List<String>) { prefs.edit().putStringSet("tasks", tasks.toSet()).apply() }
     fun getNotes() = prefs.getStringSet("notes", emptySet())!!.toList()
     fun saveNotes(notes: List<String>) { prefs.edit().putStringSet("notes", notes.toSet()).apply() }
+    fun getSyncedNotes(): Set<String> = prefs.getStringSet("synced_notes", emptySet())?.toSet() ?: emptySet()
+    fun saveSyncedNotes(notes: List<String>) { prefs.edit().putStringSet("synced_notes", notes.toSet()).apply() }
+    fun getLastSyncAt(): Long = prefs.getLong("last_sync_at", 0L)
+    fun saveLastSyncAt(timestamp: Long) { prefs.edit().putLong("last_sync_at", timestamp).apply() }
     fun getLearnedCount() = prefs.getInt("learned", 0)
     fun learn() { prefs.edit().putInt("learned", getLearnedCount() + 1).apply() }
     fun getStyle() = prefs.getString("style", "Equilibrado") ?: "Equilibrado"
@@ -78,6 +82,8 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
     val scope = rememberCoroutineScope()
     var syncing by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf("Memória na nuvem ainda não sincronizada.") }
+    var lastSyncAt by remember { mutableStateOf(memory.getLastSyncAt()) }
+    val pendingChanges = notes.toSet() != memory.getSyncedNotes()
     var backendStatus by remember { mutableStateOf<com.astra.mobile.network.AstraBackendStatus?>(null) }
     var checkingBackend by remember { mutableStateOf(false) }
     var refreshBackend by remember { mutableIntStateOf(0) }
@@ -258,6 +264,10 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                                                     if (result.success) {
                                                         notes = result.notes
                                                         memory.saveNotes(result.notes)
+                                                        memory.saveSyncedNotes(result.notes)
+                                                        val now = System.currentTimeMillis()
+                                                        memory.saveLastSyncAt(now)
+                                                        lastSyncAt = now
                                                     }
                                                     syncMessage = result.message
                                                 }
@@ -271,6 +281,20 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                                     Text(if (syncing) "Sincronizando..." else "Sincronizar com a nuvem")
                                 }
                                 Text(syncMessage, color = Lilac, fontSize = 12.sp)
+                                Text(
+                                    if (pendingChanges) "Estado: alterações locais pendentes."
+                                    else if (lastSyncAt > 0L) "Estado: sincronizado."
+                                    else "Estado: aguardando primeira sincronização.",
+                                    color = if (pendingChanges) Color(0xFFFFCC80) else Lilac,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    if (lastSyncAt > 0L) "Última sincronização: " +
+                                        android.text.format.DateFormat.format("dd/MM/yyyy HH:mm", lastSyncAt)
+                                    else "Última sincronização: nenhuma.",
+                                    color = Color.LightGray,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                         Text("O que evolui agora: preferências e memória local. Novas capacidades chegam por atualizações verificadas do aplicativo, não por alterações ocultas no próprio código.", color = Color.LightGray, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
