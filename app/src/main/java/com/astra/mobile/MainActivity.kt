@@ -1,7 +1,10 @@
 package com.astra.mobile
 
+import kotlinx.coroutines.launch
+
 import com.astra.mobile.auth.AstraAuth
 import com.astra.mobile.auth.AstraAccessGate
+import com.astra.mobile.memory.AstraCloudMemory
 
 import com.astra.mobile.network.AstraBackend
 
@@ -54,14 +57,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val auth = remember { AstraAuth(applicationContext) }
             AstraAccessGate(auth) { onLogout ->
-                AstraApp(memory, onLogout)
+                AstraApp(memory, auth, onLogout)
             }
         }
     }
 }
 
 @Composable
-private fun AstraApp(memory: AstraMemory, onLogout: () -> Unit) {
+private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit) {
     var page by remember { mutableStateOf("Início") }
     var message by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(memory.getMessages()) }
@@ -71,6 +74,10 @@ private fun AstraApp(memory: AstraMemory, onLogout: () -> Unit) {
     var newNote by remember { mutableStateOf("") }
     var style by remember { mutableStateOf(memory.getStyle()) }
     var learned by remember { mutableIntStateOf(memory.getLearnedCount()) }
+    val cloudMemory = remember { AstraCloudMemory() }
+    val scope = rememberCoroutineScope()
+    var syncing by remember { mutableStateOf(false) }
+    var syncMessage by remember { mutableStateOf("Memória na nuvem ainda não sincronizada.") }
     var backendStatus by remember { mutableStateOf<com.astra.mobile.network.AstraBackendStatus?>(null) }
     var checkingBackend by remember { mutableStateOf(false) }
     var refreshBackend by remember { mutableIntStateOf(0) }
@@ -222,6 +229,50 @@ private fun AstraApp(memory: AstraMemory, onLogout: () -> Unit) {
                             notes.forEach { note -> Text("• $note", color = Color.White, modifier = Modifier.padding(top = 5.dp)) }
                             if(notes.isEmpty()) Text("Nenhuma memória personalizada ainda.", color = Color.Gray, fontSize = 12.sp)
                         } }
+                        Spacer(Modifier.height(12.dp))
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                            Column(Modifier.padding(15.dp)) {
+                                Text("MEMÓRIA NA NUVEM", color = Lilac, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Sincronize manualmente suas anotações com sua conta Astra. A primeira sincronização enviará as anotações locais existentes.",
+                                    color = Color.White,
+                                    fontSize = 12.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        val token = auth.getAccessToken()
+                                        if (token == null) {
+                                            syncMessage = "Sessão não encontrada. Entre novamente."
+                                        } else {
+                                            syncing = true
+                                            syncMessage = "Sincronizando memória..."
+                                            scope.launch {
+                                                val refreshed = auth.refreshSession()
+                                                val validToken = refreshed.accessToken ?: auth.getAccessToken()
+                                                if (validToken == null) {
+                                                    syncMessage = "Não foi possível validar sua sessão. Entre novamente."
+                                                } else {
+                                                    val result = cloudMemory.sync(notes, validToken)
+                                                    if (result.success) {
+                                                        notes = result.notes
+                                                        memory.saveNotes(result.notes)
+                                                    }
+                                                    syncMessage = result.message
+                                                }
+                                                syncing = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !syncing,
+                                    colors = ButtonDefaults.buttonColors(containerColor = Violet)
+                                ) {
+                                    Text(if (syncing) "Sincronizando..." else "Sincronizar com a nuvem")
+                                }
+                                Text(syncMessage, color = Lilac, fontSize = 12.sp)
+                            }
+                        }
                         Text("O que evolui agora: preferências e memória local. Novas capacidades chegam por atualizações verificadas do aplicativo, não por alterações ocultas no próprio código.", color = Color.LightGray, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
                     }
                     else -> {
