@@ -6,6 +6,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 data class AstraCloudSyncResult(
     val success: Boolean,
@@ -13,8 +18,12 @@ data class AstraCloudSyncResult(
     val message: String
 )
 
-class AstraCloudMemory {
+data class AstraCloudDeleteResult(
+    val success: Boolean,
+    val message: String
+)
 
+class AstraCloudMemory {
     companion object {
         private const val BASE_URL =
             "https://sjqsfjuxyojtglfozdvx.supabase.co"
@@ -27,7 +36,6 @@ class AstraCloudMemory {
         localNotes: List<String>,
         accessToken: String
     ): AstraCloudSyncResult = withContext(Dispatchers.IO) {
-
         if (accessToken.isBlank()) {
             return@withContext AstraCloudSyncResult(
                 false,
@@ -36,40 +44,44 @@ class AstraCloudMemory {
         }
 
         try {
-            val userResponse = request(
-                "/auth/v1/user",
+            val activeResponse = request(
+                "/rest/v1/astra_memories?select=content&deleted_at=is.null&order=created_at.asc",
                 "GET",
                 accessToken
             )
 
-            val userId = JSONObject(userResponse).optString("id")
+            val deletedResponse = request(
+                "/rest/v1/astra_memories?select=content&deleted_at=not.is.null",
+                "GET",
+                accessToken
+            )
 
-            if (userId.isBlank()) {
-                throw IllegalStateException("Não foi possível identificar a conta.")
-            }
+            val cloudNotes = readNotes(activeResponse)
+            val deletedNotes = readNotes(deletedResponse).toSet()
 
-            fun readCloudNotes(): List<String> {
-                val response = request(
-                    "/rest/v1/astra_memories?select=content&order=created_at.asc",
+            val safeLocalNotes = localNotes
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it !in deletedNotes }
+                .distinct()
+
+            val missingNotes = safeLocalNotes
+                .filter { it !in cloudNotes }
+
+            if (missingNotes.isNotEmpty()) {
+                val userResponse = request(
+                    "/auth/v1/user",
                     "GET",
                     accessToken
                 )
 
-                val array = JSONArray(response)
-                return (0 until array.length()).mapNotNull { index ->
-                    array.optJSONObject(index)
-                        ?.optString("content")
-                        ?.takeIf { it.isNotBlank() }
-                }.distinct()
-            }
+                val userId = JSONObject(userResponse).optString("id")
 
-            val cloudNotes = readCloudNotes()
-            val missingNotes = localNotes
-                .map { it.trim() }
-                .filter { it.isNotBlank() && it !in cloudNotes }
-                .distinct()
+                if (userId.isBlank()) {
+                    throw IllegalStateException(
+                        "Não foi possível identificar a conta."
+                    )
+                }
 
-            if (missingNotes.isNotEmpty()) {
                 val payload = JSONArray()
 
                 missingNotes.forEach { note ->
@@ -99,7 +111,6 @@ class AstraCloudMemory {
                     "${missingNotes.size} anotação(ões) enviada(s) e memória sincronizada."
                 }
             )
-
         } catch (error: Exception) {
             AstraCloudSyncResult(
                 success = false,
@@ -108,13 +119,62 @@ class AstraCloudMemory {
         }
     }
 
+    suspend fun deleteCloudNote(
+        content: String,
+        accessToken: String
+    ): AstraCloudDeleteResult = withContext(Dispatchers.IO) {
+        if (accessToken.isBlank() || content.isBlank()) {
+            return@withContext AstraCloudDeleteResult(
+                false,
+                "Sessão ou anotação inválida."
+            )
+        }
+
+        try {
+            val encodedContent = URLEncoder.encode(content, "UTF-8").replace("+", "%20")
+            val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            formatter.timeZone = TimeZone.getTimeZone("UTC")
+            val timestamp = formatter.format(Date())
+
+            request(
+                "/rest/v1/astra_memories?content=eq.$encodedContent&deleted_at=is.null",
+                "PATCH",
+                accessToken,
+                JSONObject()
+                    .put("deleted_at", timestamp)
+                    .toString()
+            )
+
+            AstraCloudDeleteResult(
+                true,
+                "Exclusão registrada na nuvem."
+            )
+        } catch (error: Exception) {
+            AstraCloudDeleteResult(
+                false,
+                "Não foi possível excluir na nuvem: ${error.message ?: "erro de conexão"}"
+            )
+        }
+    }
+
+    private fun readNotes(response: String): List<String> {
+        val array = JSONArray(response)
+
+        return (0 until array.length())
+            .mapNotNull { index ->
+                array.optJSONObject(index)
+                    ?.optString("content")
+                    ?.takeIf { it.isNotBlank() }
+            }
+            .distinct()
+    }
+
     private fun request(
         path: String,
         method: String,
         accessToken: String,
         body: String? = null
     ): String {
-
         val connection = URL("$BASE_URL$path")
             .openConnection() as HttpURLConnection
 
@@ -160,7 +220,6 @@ class AstraCloudMemory {
             }
 
             return response
-
         } finally {
             connection.disconnect()
         }

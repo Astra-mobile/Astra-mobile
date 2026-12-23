@@ -43,6 +43,8 @@ private class AstraMemory(context: Context) {
     fun saveTasks(tasks: List<String>) { prefs.edit().putStringSet("tasks", tasks.toSet()).apply() }
     fun getNotes() = prefs.getStringSet("notes", emptySet())!!.toList()
     fun saveNotes(notes: List<String>) { prefs.edit().putStringSet("notes", notes.toSet()).apply() }
+    fun getLocallyHiddenNotes(): Set<String> = prefs.getStringSet("locally_hidden_notes", emptySet())?.toSet() ?: emptySet()
+    fun saveLocallyHiddenNotes(notes: Set<String>) { prefs.edit().putStringSet("locally_hidden_notes", notes.toSet()).apply() }
     fun getSyncedNotes(): Set<String> = prefs.getStringSet("synced_notes", emptySet())?.toSet() ?: emptySet()
     fun saveSyncedNotes(notes: List<String>) { prefs.edit().putStringSet("synced_notes", notes.toSet()).apply() }
     fun getLastSyncAt(): Long = prefs.getLong("last_sync_at", 0L)
@@ -74,6 +76,9 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
     var messages by remember { mutableStateOf(memory.getMessages()) }
     var tasks by remember { mutableStateOf(memory.getTasks()) }
     var notes by remember { mutableStateOf(memory.getNotes()) }
+    var localHiddenNotes by remember { mutableStateOf(memory.getLocallyHiddenNotes()) }
+    var noteToDelete by remember { mutableStateOf<String?>(null) }
+    var deletingNote by remember { mutableStateOf(false) }
     var newTask by remember { mutableStateOf("") }
     var newNote by remember { mutableStateOf("") }
     var style by remember { mutableStateOf(memory.getStyle()) }
@@ -90,6 +95,8 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
     var refreshBackend by remember { mutableIntStateOf(0) }
 
     fun addLearning(note: String) {
+        localHiddenNotes = localHiddenNotes - note
+        memory.saveLocallyHiddenNotes(localHiddenNotes)
         val updated = (notes + note).distinct().takeLast(100)
         notes = updated
         memory.saveNotes(updated)
@@ -101,6 +108,87 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
         checkingBackend = true
         backendStatus = AstraBackend.checkHealth()
         checkingBackend = false
+    }
+
+    if (noteToDelete != null) {
+        val targetNote = noteToDelete!!
+        AlertDialog(
+            onDismissRequest = {
+                if (!deletingNote) noteToDelete = null
+            },
+            title = { Text("Excluir anotação?") },
+            text = {
+                Column {
+                    Text("Escolha onde deseja excluir esta anotação.")
+                    Spacer(Modifier.height(8.dp))
+                    Text(targetNote, color = Lilac)
+                    if (deletingNote) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Processando exclusão...", color = Lilac)
+                    }
+                }
+            },
+            confirmButton = {
+                Column {
+                    TextButton(
+                        enabled = !deletingNote,
+                        onClick = {
+                            notes = notes.filterNot { it == targetNote }
+                            memory.saveNotes(notes)
+                            localHiddenNotes = localHiddenNotes + targetNote
+                            memory.saveLocallyHiddenNotes(localHiddenNotes)
+                            syncedNotes = syncedNotes - targetNote
+                            memory.saveSyncedNotes(syncedNotes)
+                            noteToDelete = null
+                            syncMessage = "Anotação removida somente deste dispositivo."
+                        }
+                    ) {
+                        Text("Somente neste dispositivo", color = Lilac)
+                    }
+                    TextButton(
+                        enabled = !deletingNote,
+                        onClick = {
+                            deletingNote = true
+                            scope.launch {
+                                try {
+                                    val refreshed = auth.refreshSession()
+                                    val validToken = refreshed.accessToken ?: auth.getAccessToken()
+
+                                    if (validToken == null) {
+                                        syncMessage = "Sessão inválida. A anotação não foi excluída."
+                                    } else {
+                                        val result = cloudMemory.deleteCloudNote(targetNote, validToken)
+                                        syncMessage = result.message
+
+                                        if (result.success) {
+                                            notes = notes.filterNot { it == targetNote }
+                                            memory.saveNotes(notes)
+                                            syncedNotes = syncedNotes - targetNote
+                                            memory.saveSyncedNotes(syncedNotes)
+                                            localHiddenNotes = localHiddenNotes - targetNote
+                                            memory.saveLocallyHiddenNotes(localHiddenNotes)
+                                            noteToDelete = null
+                                        }
+                                    }
+                                } catch (error: Exception) {
+                                    syncMessage = "Erro inesperado: ${error.message ?: "falha na exclusão"}"
+                                } finally {
+                                    deletingNote = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Neste dispositivo e na nuvem", color = Violet)
+                    }
+                    TextButton(
+                        enabled = !deletingNote,
+                        onClick = { noteToDelete = null }
+                    ) {
+                        Text("Cancelar", color = Color.Gray)
+                    }
+                }
+            }
+        )
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Violet, background = Night, surface = Panel)) {
@@ -233,7 +321,24 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                             Text("MEMÓRIA QUE VOCÊ ESCOLHE SALVAR", color = Lilac, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                             OutlinedTextField(value = newNote, onValueChange = { newNote = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Ex.: estou trabalhando no projeto X") }, colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Violet, unfocusedBorderColor = Color.Gray))
                             Button(onClick = { if(newNote.isNotBlank()) { addLearning(newNote.trim()); newNote = "" } }, colors = ButtonDefaults.buttonColors(containerColor = Violet)) { Text("Salvar aprendizado") }
-                            notes.forEach { note -> Text("• $note", color = Color.White, modifier = Modifier.padding(top = 5.dp)) }
+                            notes.forEach { note ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "• $note",
+                                        color = Color.White,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { noteToDelete = note },
+                                        enabled = !deletingNote
+                                    ) {
+                                        Text("Excluir", color = Lilac)
+                                    }
+                                }
+                            }
                             if(notes.isEmpty()) Text("Nenhuma memória personalizada ainda.", color = Color.Gray, fontSize = 12.sp)
                         } }
                         Spacer(Modifier.height(12.dp))
@@ -263,10 +368,11 @@ private fun AstraApp(memory: AstraMemory, auth: AstraAuth, onLogout: () -> Unit)
                                                 } else {
                                                     val result = cloudMemory.sync(notes, validToken)
                                                     if (result.success) {
-                                                        notes = result.notes
-                                                        memory.saveNotes(result.notes)
-                                                        memory.saveSyncedNotes(result.notes)
-                                                        syncedNotes = result.notes.toSet()
+                                                        val visibleNotes = result.notes.filterNot { it in localHiddenNotes }
+                                                        notes = visibleNotes
+                                                        memory.saveNotes(visibleNotes)
+                                                        memory.saveSyncedNotes(visibleNotes)
+                                                        syncedNotes = visibleNotes.toSet()
                                                         val now = System.currentTimeMillis()
                                                         memory.saveLastSyncAt(now)
                                                         lastSyncAt = now
