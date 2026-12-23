@@ -43,7 +43,7 @@ fun AstraAccessGate(
             CircularProgressIndicator(color = AccessViolet)
         }
     } else if (authenticated) {
-        content(onLogout = {
+        content({
             auth.signOut()
             authenticated = false
         })
