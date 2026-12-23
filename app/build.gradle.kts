@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.astra.mobile"
     compileSdk = 35
+
     defaultConfig {
         applicationId = "com.astra.mobile"
         minSdk = 26
@@ -14,7 +15,19 @@ android {
         versionCode = 5
         versionName = "1.4"
     }
-    buildFeatures { compose = true }
+
+    buildFeatures {
+        compose = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
 }
 
 dependencies {
@@ -26,5 +39,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
