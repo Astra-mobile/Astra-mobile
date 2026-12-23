@@ -16,7 +16,7 @@ function send(res, status, data) {
 }
 
 function allowed(req) {
-  if (!APP_TOKEN) return true;
+  if (!APP_TOKEN) return false;
   return req.headers.authorization === `Bearer ${APP_TOKEN}`;
 }
 
