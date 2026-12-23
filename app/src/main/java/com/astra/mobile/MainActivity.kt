@@ -1,5 +1,8 @@
 package com.astra.mobile
 
+import com.astra.mobile.auth.AstraAuth
+import com.astra.mobile.auth.AstraAccessGate
+
 import com.astra.mobile.network.AstraBackend
 
 import android.content.Context
@@ -48,12 +51,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val memory = AstraMemory(this)
-        setContent { AstraApp(memory) }
+        setContent {
+            val auth = remember { AstraAuth(applicationContext) }
+            AstraAccessGate(auth) { onLogout ->
+                AstraApp(memory, onLogout)
+            }
+        }
     }
 }
 
 @Composable
-private fun AstraApp(memory: AstraMemory) {
+private fun AstraApp(memory: AstraMemory, onLogout: () -> Unit) {
     var page by remember { mutableStateOf("Início") }
     var message by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(memory.getMessages()) }
@@ -231,7 +239,9 @@ private fun AstraApp(memory: AstraMemory) {
                             TextButton(onClick = { confirm = true }) { Text("Apagar memória e tarefas", color = Lilac) }
                             if(confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Apagar dados locais?") }, text = { Text("Tarefas, preferências e memórias salvas serão apagadas.") }, confirmButton = { TextButton(onClick = { memory.reset(); tasks = emptyList(); notes = emptyList(); style = "Equilibrado"; learned = 0; confirm = false }) { Text("Apagar") } }, dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } })
                         } }
-                        Spacer(Modifier.height(10.dp)); Text("Astra Mobile 1.4 • núcleo adaptável local", color = Color.Gray, fontSize = 11.sp)
+                        Spacer(Modifier.height(10.dp)); Button(onClick = onLogout, colors = ButtonDefaults.buttonColors(containerColor = Violet)) { Text("Sair da conta") }
+                              Spacer(Modifier.height(8.dp))
+                              Text("Astra Mobile 1.4 • núcleo adaptável local", color = Color.Gray, fontSize = 11.sp)
                     }
                 }
             }
