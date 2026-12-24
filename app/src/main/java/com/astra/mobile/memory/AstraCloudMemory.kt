@@ -14,7 +14,8 @@ import java.util.TimeZone
 
 data class AstraCloudSyncResult(
     val success: Boolean,
-    val notes: List<String> = emptyList(),
+    val notes: List<AstraNote> = emptyList(),
+    val hiddenNoteIds: Set<String> = emptySet(),
     val message: String
 )
 
@@ -27,13 +28,13 @@ class AstraCloudMemory {
     companion object {
         private const val BASE_URL =
             "https://sjqsfjuxyojtglfozdvx.supabase.co"
-
         private const val PUBLISHABLE_KEY =
             "sb_publishable_4s0sUhdOF6CEwurapRPm-g_vj77jfxX"
     }
 
     suspend fun sync(
-        localNotes: List<String>,
+        localNotes: List<AstraNote>,
+        legacyHiddenContents: Set<String> = emptySet(),
         accessToken: String
     ): AstraCloudSyncResult = withContext(Dispatchers.IO) {
         if (accessToken.isBlank()) {
@@ -45,27 +46,60 @@ class AstraCloudMemory {
 
         try {
             val activeResponse = request(
-                "/rest/v1/astra_memories?select=content&deleted_at=is.null&order=created_at.asc",
+                "/rest/v1/astra_memories?select=id,content&deleted_at=is.null&order=created_at.asc",
                 "GET",
                 accessToken
             )
 
             val deletedResponse = request(
-                "/rest/v1/astra_memories?select=content&deleted_at=not.is.null",
+                "/rest/v1/astra_memories?select=id,content&deleted_at=not.is.null",
                 "GET",
                 accessToken
             )
 
             val cloudNotes = readNotes(activeResponse)
-            val deletedNotes = readNotes(deletedResponse).toSet()
+            val deletedIds = readNotes(deletedResponse).map { it.id }.toSet()
 
-            val safeLocalNotes = localNotes
-                .map { it.trim() }
-                .filter { it.isNotBlank() && it !in deletedNotes }
-                .distinct()
+            // Migra anotações antigas sem associar UUIDs ambiguamente.
+            val cloudByContent = cloudNotes.groupBy { it.content }
+            val claimedCloudIds = mutableSetOf<String>()
 
-            val missingNotes = safeLocalNotes
-                .filter { it !in cloudNotes }
+            val migratedLocal = localNotes.map { note ->
+                if (!note.needsCloudMatch) {
+                    note
+                } else {
+                    val candidates = cloudByContent[note.content].orEmpty()
+                    val matchingCloud = candidates.singleOrNull()
+                        ?.takeIf { it.id !in claimedCloudIds }
+
+                    if (matchingCloud != null) {
+                        claimedCloudIds.add(matchingCloud.id)
+                        note.copy(
+                            id = matchingCloud.id,
+                            needsCloudMatch = false
+                        )
+                    } else {
+                        note.copy(needsCloudMatch = false)
+                    }
+                }
+            }
+
+            // Migra exclusões locais antigas para os UUIDs correspondentes.
+            val migratedHiddenIds = cloudNotes
+                .filter { it.content in legacyHiddenContents }
+                .map { it.id }
+                .toSet()
+
+            val activeIds = cloudNotes.map { it.id }.toSet()
+
+            // Um UUID já excluído nunca deve ser recriado.
+            val safeLocalNotes = migratedLocal.filter {
+                it.content.isNotBlank() && it.id !in deletedIds
+            }
+
+            val missingNotes = safeLocalNotes.filter {
+                it.id !in activeIds
+            }
 
             if (missingNotes.isNotEmpty()) {
                 val userResponse = request(
@@ -87,8 +121,9 @@ class AstraCloudMemory {
                 missingNotes.forEach { note ->
                     payload.put(
                         JSONObject()
+                            .put("id", note.id)
                             .put("user_id", userId)
-                            .put("content", note)
+                            .put("content", note.content)
                     )
                 }
 
@@ -100,11 +135,13 @@ class AstraCloudMemory {
                 )
             }
 
-            val updatedNotes = (cloudNotes + missingNotes).distinct()
+            val updatedNotes = (cloudNotes + missingNotes)
+                .distinctBy { it.id }
 
             AstraCloudSyncResult(
                 success = true,
                 notes = updatedNotes,
+                hiddenNoteIds = migratedHiddenIds,
                 message = if (missingNotes.isEmpty()) {
                     "Memória sincronizada. Nenhuma anotação nova precisava ser enviada."
                 } else {
@@ -120,30 +157,44 @@ class AstraCloudMemory {
     }
 
     suspend fun deleteCloudNote(
-        content: String,
+        noteId: String,
         accessToken: String
     ): AstraCloudDeleteResult = withContext(Dispatchers.IO) {
-        if (accessToken.isBlank() || content.isBlank()) {
+        if (accessToken.isBlank() || noteId.isBlank()) {
             return@withContext AstraCloudDeleteResult(
                 false,
-                "Sessão ou anotação inválida."
+                "Sessão ou identificador da anotação inválido."
             )
         }
 
         try {
-            val encodedContent = URLEncoder.encode(content, "UTF-8").replace("+", "%20")
-            val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            val formatter = SimpleDateFormat(
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                Locale.US
+            )
             formatter.timeZone = TimeZone.getTimeZone("UTC")
             val timestamp = formatter.format(Date())
 
-            request(
-                "/rest/v1/astra_memories?content=eq.$encodedContent&deleted_at=is.null",
+            val encodedId = URLEncoder.encode(noteId, "UTF-8")
+
+            val response = request(
+                "/rest/v1/astra_memories?id=eq.$encodedId&deleted_at=is.null",
                 "PATCH",
                 accessToken,
                 JSONObject()
                     .put("deleted_at", timestamp)
-                    .toString()
+                    .toString(),
+                "return=representation"
             )
+
+            val changedRows = JSONArray(response)
+
+            if (changedRows.length() != 1) {
+                return@withContext AstraCloudDeleteResult(
+                    false,
+                    "Nenhum registro correspondente foi excluído. A anotação foi preservada."
+                )
+            }
 
             AstraCloudDeleteResult(
                 true,
@@ -157,23 +208,33 @@ class AstraCloudMemory {
         }
     }
 
-    private fun readNotes(response: String): List<String> {
+    private fun readNotes(response: String): List<AstraNote> {
         val array = JSONArray(response)
 
-        return (0 until array.length())
-            .mapNotNull { index ->
-                array.optJSONObject(index)
-                    ?.optString("content")
-                    ?.takeIf { it.isNotBlank() }
+        return (0 until array.length()).mapNotNull { index ->
+            array.optJSONObject(index)?.let { item ->
+                val id = item.optString("id")
+                val content = item.optString("content")
+
+                if (id.isNotBlank() && content.isNotBlank()) {
+                    AstraNote(
+                        id = id,
+                        content = content,
+                        needsCloudMatch = false
+                    )
+                } else {
+                    null
+                }
             }
-            .distinct()
+        }
     }
 
     private fun request(
         path: String,
         method: String,
         accessToken: String,
-        body: String? = null
+        body: String? = null,
+        prefer: String = "return=minimal"
     ): String {
         val connection = URL("$BASE_URL$path")
             .openConnection() as HttpURLConnection
@@ -195,7 +256,7 @@ class AstraCloudMemory {
 
             if (body != null) {
                 connection.doOutput = true
-                connection.setRequestProperty("Prefer", "return=minimal")
+                connection.setRequestProperty("Prefer", prefer)
 
                 connection.outputStream.use {
                     it.write(body.toByteArray(Charsets.UTF_8))
